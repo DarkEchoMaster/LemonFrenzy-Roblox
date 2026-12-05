@@ -24,7 +24,7 @@ jobs:
         run: aftman install
 
       - name: Build Roblox place
-        run: rojo build default.project.json -o build/LemonFrenzy.rbxlx
+        run: mkdir -p build && rojo build default.project.json -o build/LemonFrenzy.rbxlx
 
       - name: Upload place artifact
         uses: actions/upload-artifact@v4
