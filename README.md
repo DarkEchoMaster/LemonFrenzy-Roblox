@@ -1,18 +1,22 @@
 # LemonFrenzy 🍋
 
-A colorful, team-based Roblox paintball game. The Roblox source project is maintained in GitHub and built with [Rojo](https://rojo.space/).
+A team-based Roblox paintball game built with Luau and Rojo.
 
-## Current prototype
+## Implemented gameplay foundation
 
-- Red vs. Blue team balancing
-- Procedurally assembled Container Yard blockout
-- Server-validated paintball raycasts and team damage
-- Paint trails and impact effects
-- Respawning, Tags/Wins leaderstats
-- Timed rounds and first-to-30 scoring
-- Desktop mouse and mobile fire button HUD
+- First-person-only camera and a locally rendered marker viewmodel with firing recoil and movement sway.
+- Three marker loadouts: Classic, Rapid, and Heavy, each with different damage, fire rate, magazine size, reserve ammo, reload time, range, and spread.
+- Server-authoritative firing, hit validation, team damage, ammunition, reload timing, and cooldown checks.
+- Keyboard and touch controls: click/tap to fire, R to reload, 1/2/3 to select owned markers, and B to open the locker.
+- Lobby platform, opt-in match queue, countdown, team balancing, and match return to lobby.
+- Three selectable arenas with map voting: Container Yard, Candy Park, and The Depot.
+- Locker with unlockable marker styles and paint cosmetics bought with earned Coins.
+- Persistent Tags, Wins, Coins, owned items, selected marker, and selected cosmetic using Roblox DataStores.
+- Desktop and mobile HUD, team score, match timer, ammo display, and player leaderboard stats.
 
-This is an early playable foundation, not a finished or published Roblox experience. The map is currently a graybox-style blockout made from Parts; custom art, animation, audio, persistent progression, and production matchmaking are future work.
+## Important matchmaking scope
+
+The current queue matches players who are in the **same Roblox server**. Cross-server matchmaking (MemoryStore queue + TeleportService reserved match servers) is a separate deployment stage and needs a published experience with the destination place configured. This repository does not claim cross-server matchmaking is active yet.
 
 ## Project structure
 
@@ -20,38 +24,41 @@ This is an early playable foundation, not a finished or published Roblox experie
 default.project.json
 aftman.toml
 src/
-  shared/Config.lua
-  server/Game.server.lua
-  client/Client.client.lua
+  shared/
+    Config.lua
+    Maps.lua
+    Weapons.lua
+  server/
+    Game.server.lua
+  client/
+    Client.client.lua
 ```
 
 ## Build with Rojo
 
-Requirements: Roblox Studio and Aftman.
-
-1. Install [Aftman](https://github.com/LPGhatguy/aftman).
+1. Install Roblox Studio and [Aftman](https://github.com/LPGhatguy/aftman).
 2. Clone this repository.
 3. Run `aftman install`.
 4. Run `rojo build default.project.json -o LemonFrenzy.rbxlx`.
-5. Open the generated `.rbxlx` file in Roblox Studio.
-6. Use **Test → Start** with multiple local players to test team play.
+5. Open `LemonFrenzy.rbxlx` in Roblox Studio.
+6. Test with **Test → Start** and at least two local players.
 
-For live synchronization while developing, run:
+For live synchronization, run `rojo serve default.project.json` and connect Studio's Rojo plugin.
 
-```sh
-rojo serve default.project.json
-```
+## DataStore testing
 
-Then connect Roblox Studio's Rojo plugin to the local server.
+After publishing the experience, enable **Game Settings → Security → Enable Studio Access to API Services** for Studio testing. DataStores are experience-scoped; use the same published experience when testing saved progress. Do not use production player data for experiments.
 
-## Publishing
+## Publish under your Roblox account
 
-Publishing to an existing Roblox experience can be automated with Roblox Open Cloud's Place Publishing API. Before enabling that workflow, configure a Roblox experience/place and an Open Cloud API key with the minimum required place-publishing permission. Store the key as a GitHub Actions secret; never commit credentials. The game has not yet been connected to a Roblox experience or published.
+1. Sign in to the Roblox account that should own LemonFrenzy.
+2. Open Roblox Studio and create a new experience from the account's **New Experience** flow.
+3. Open the generated `.rbxlx` in Studio, then use **File → Publish to Roblox** (or **Publish to Roblox As…**) and select the experience created under your account.
+4. In **Game Settings**, set the experience name, description, icon, supported devices, and access settings.
+5. Publish again after changes. The experience will appear in your Creator Dashboard under your account.
 
-## Planned next
+For automated GitHub publishing later, create an Open Cloud API key with only the place-publishing permission needed for the target place, then save it as a GitHub Actions secret. Never commit the key or paste it into chat. The Place ID and Universe ID are identifiers, not passwords.
 
-1. Improve arena art, cover, spawn rooms, and map boundaries.
-2. Add a proper first-person paintball marker and reload/ammo system.
-3. Add match intermission UI, kill feed, and team selection.
-4. Add persistent player progression and cosmetic unlocks.
-5. Add automated build validation and controlled Open Cloud publishing.
+## Current status
+
+The source has been committed to GitHub. It still needs a Rojo build, Studio playtesting, DataStore/API configuration, UI/device polish, and publishing from the intended Roblox account. The current queue is same-server only; cross-server matchmaking and production asset/animation uploads remain future work.
