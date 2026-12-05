@@ -227,7 +227,7 @@ fireRemote.OnServerEvent:Connect(function(player, clientOrigin, direction)
 	local origin = head.Position
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = {character, map}
+	params.FilterDescendantsInstances = {character}
 	params.IgnoreWater = true
 
 	local result = Workspace:Raycast(origin, direction.Unit * Config.PaintballRange, params)
