@@ -231,6 +231,7 @@ local function startMatch()
 		ammo[player]={}
 		local w=Weapons[profiles[player].Weapon] or Weapons.Classic
 		ammo[player]={clip=w.Magazine,reserve=w.Reserve}
+		Reload:FireClient(player,"Ammo",w.Magazine,w.Reserve)
 		loadCharacter(player)
 	end
 	for remaining=Config.RoundLength,0,-1 do
@@ -313,6 +314,7 @@ Equip.OnServerEvent:Connect(function(player,weaponName)
 	p.Weapon=weaponName
 	local w=Weapons[weaponName]
 	ammo[player]={clip=w.Magazine,reserve=w.Reserve}
+	Reload:FireClient(player,"Ammo",w.Magazine,w.Reserve)
 	sendProfile(player)
 end)
 
