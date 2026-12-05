@@ -30,7 +30,7 @@ local function label(parent,name,size,pos,text,textSize)
 	item.BackgroundColor3=Color3.fromRGB(20,26,34)
 	item.BackgroundTransparency=0.12
 	item.BorderSizePixel=0
-	item.Text,text and text or ""
+	item.Text = text or ""
 	item.TextColor3=Color3.new(1,1,1)
 	item.Font=Enum.Font.GothamBold
 	item.TextSize=textSize or 15
