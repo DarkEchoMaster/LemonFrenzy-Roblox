@@ -2,291 +2,406 @@ local Players = game:GetService("Players")
 local Teams = game:GetService("Teams")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Debris = game:GetService("Debris")
+local DataStoreService = game:GetService("DataStoreService")
 local Workspace = game:GetService("Workspace")
 
-local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
-
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local Weapons = require(Shared:WaitForChild("Weapons"))
+local Maps = require(Shared:WaitForChild("Maps"))
+local Store = DataStoreService:GetDataStore(Config.DataStoreName)
 Players.RespawnTime = Config.RespawnTime
 
 local remotes = ReplicatedStorage:FindFirstChild("LemonFrenzyRemotes") or Instance.new("Folder")
 remotes.Name = "LemonFrenzyRemotes"
 remotes.Parent = ReplicatedStorage
+local function remote(name)
+	local item = remotes:FindFirstChild(name) or Instance.new("RemoteEvent")
+	item.Name = name
+	item.Parent = remotes
+	return item
+end
+local Fire = remote("FirePaintball")
+local Reload = remote("Reload")
+local Equip = remote("Equip")
+local Queue = remote("Queue")
+local VoteMap = remote("VoteMap")
+local Customize = remote("Customize")
+local State = remote("MatchState")
+local Inventory = remote("Inventory")
 
-local fireRemote = remotes:FindFirstChild("FirePaintball") or Instance.new("RemoteEvent")
-fireRemote.Name = "FirePaintball"
-fireRemote.Parent = remotes
-
-local stateRemote = remotes:FindFirstChild("MatchState") or Instance.new("RemoteEvent")
-stateRemote.Name = "MatchState"
-stateRemote.Parent = remotes
-
-local teamsByName = {}
+local teamObjects = {}
 for name, info in pairs(Config.TeamInfo) do
 	local team = Teams:FindFirstChild(name) or Instance.new("Team")
-	team.Name = name
-	team.TeamColor = info.BrickColor
-	team.AutoAssignable = false
+	team.Name, team.TeamColor, team.AutoAssignable = name, info.BrickColor, false
 	team.Parent = Teams
-	teamsByName[name] = team
+	teamObjects[name] = team
 end
 
-local oldMap = Workspace:FindFirstChild("LemonFrenzyArena")
-if oldMap then oldMap:Destroy() end
+local profiles, ammo, lastShot, reloading = {}, {}, {}, {}
+local queued, votes = {}, {}
+local roundActive, roundStarting = false, false
+local scores = {Red = 0, Blue = 0}
+local roundNumber, currentMap = 0, "ContainerYard"
+local arena
 
-local map = Instance.new("Folder")
-map.Name = "LemonFrenzyArena"
-map.Parent = Workspace
+local function defaultProfile()
+	return {Tags=0, Wins=0, Coins=0, Owned={Classic=true,Lemon=true}, Weapon="Classic", Cosmetic="Lemon"}
+end
 
-local function makePart(name, size, position, color, material)
+local function sanitizeProfile(data)
+	local p = defaultProfile()
+	if type(data) == "table" then
+		for _, key in ipairs({"Tags","Wins","Coins"}) do
+			if type(data[key]) == "number" then p[key] = math.max(0, math.floor(data[key])) end
+		end
+		if type(data.Owned) == "table" then
+			for key, value in pairs(data.Owned) do
+				if Config.Unlocks[key] and value == true then p.Owned[key] = true end
+			end
+		end
+		if type(data.Weapon) == "string" and Weapons[data.Weapon] and p.Owned[data.Weapon] then p.Weapon = data.Weapon end
+		if type(data.Cosmetic) == "string" and Config.Unlocks[data.Cosmetic] and p.Owned[data.Cosmetic] then p.Cosmetic = data.Cosmetic end
+	end
+	return p
+end
+
+local function sendProfile(player)
+	local p = profiles[player]
+	if not p then return end
+	Inventory:FireClient(player, {coins=p.Coins, owned=p.Owned, weapon=p.Weapon, cosmetic=p.Cosmetic, weapons=Weapons})
+end
+
+local function saveProfile(player)
+	local p = profiles[player]
+	if not p then return end
+	local snapshot = {Tags=p.Tags,Wins=p.Wins,Coins=p.Coins,Owned=p.Owned,Weapon=p.Weapon,Cosmetic=p.Cosmetic}
+	local ok, err = pcall(function() Store:SetAsync("u_" .. player.UserId, snapshot) end)
+	if not ok then warn("LemonFrenzy save failed for", player.UserId, err) end
+end
+
+local function setStats(player)
+	local p = profiles[player]
+	if not p then return end
+	local folder = player:FindFirstChild("leaderstats") or Instance.new("Folder")
+	folder.Name = "leaderstats"
+	folder.Parent = player
+	for _, name in ipairs({"Tags","Wins","Coins"}) do
+		local value = folder:FindFirstChild(name) or Instance.new("IntValue")
+		value.Name, value.Value, value.Parent = name, p[name], folder
+	end
+end
+
+local function updateStat(player, name, amount)
+	local p = profiles[player]
+	if not p then return end
+	p[name] = math.max(0, (p[name] or 0) + amount)
+	local stats = player:FindFirstChild("leaderstats")
+	local value = stats and stats:FindFirstChild(name)
+	if value then value.Value = p[name] end
+end
+
+local function broadcast(phase, timeLeft, winner)
+	local queuedCount = 0
+	for player, yes in pairs(queued) do if yes and player.Parent == Players then queuedCount += 1 end end
+	local voteCounts = {}
+	for mapName in pairs(Maps) do voteCounts[mapName] = 0 end
+	for _, mapName in pairs(votes) do if voteCounts[mapName] then voteCounts[mapName] += 1 end end
+	State:FireAllClients({phase=phase,timeLeft=timeLeft,redScore=scores.Red,blueScore=scores.Blue,scoreLimit=Config.ScoreLimit,round=roundNumber,winner=winner,queued=queuedCount,minimum=Config.MinimumPlayers,map=currentMap,votes=voteCounts})
+end
+
+local function makePart(parent, name, size, position, color, material)
 	local part = Instance.new("Part")
-	part.Name = name
-	part.Size = size
-	part.Position = position
-	part.Anchored = true
-	part.TopSurface = Enum.SurfaceType.Smooth
-	part.BottomSurface = Enum.SurfaceType.Smooth
-	part.Color = color
-	part.Material = material or Enum.Material.SmoothPlastic
-	part.Parent = map
+	part.Name, part.Size, part.Position = name, size, position
+	part.Anchored, part.TopSurface, part.BottomSurface = true, Enum.SurfaceType.Smooth, Enum.SurfaceType.Smooth
+	part.Color, part.Material, part.Parent = color, material or Enum.Material.SmoothPlastic, parent
 	return part
 end
 
--- First playable blockout: a bright container-yard arena.
-makePart("ArenaFloor", Vector3.new(240, 2, 180), Vector3.new(0, -1, 0), Color3.fromRGB(94, 111, 94), Enum.Material.Concrete)
-makePart("NorthWall", Vector3.new(240, 22, 4), Vector3.new(0, 10, -92), Color3.fromRGB(42, 48, 54), Enum.Material.Metal)
-makePart("SouthWall", Vector3.new(240, 22, 4), Vector3.new(0, 10, 92), Color3.fromRGB(42, 48, 54), Enum.Material.Metal)
-makePart("EastWall", Vector3.new(4, 22, 180), Vector3.new(122, 10, 0), Color3.fromRGB(42, 48, 54), Enum.Material.Metal)
-makePart("WestWall", Vector3.new(4, 22, 180), Vector3.new(-122, 10, 0), Color3.fromRGB(42, 48, 54), Enum.Material.Metal)
-
-local containerColors = {
-	Color3.fromRGB(245, 190, 48),
-	Color3.fromRGB(48, 142, 190),
-	Color3.fromRGB(222, 87, 72),
-	Color3.fromRGB(92, 166, 112),
-}
-local containers = {
-	{Vector3.new(34, 12, 12), Vector3.new(-62, 6, -42)},
-	{Vector3.new(34, 12, 12), Vector3.new(62, 6, 42)},
-	{Vector3.new(12, 12, 34), Vector3.new(0, 6, -52)},
-	{Vector3.new(12, 12, 34), Vector3.new(0, 6, 52)},
-	{Vector3.new(26, 10, 10), Vector3.new(-38, 5, 22)},
-	{Vector3.new(26, 10, 10), Vector3.new(38, 5, -22)},
-	{Vector3.new(18, 8, 8), Vector3.new(-88, 4, 0)},
-	{Vector3.new(18, 8, 8), Vector3.new(88, 4, 0)},
-}
-for index, item in ipairs(containers) do
-	makePart("PaintContainer" .. index, item[1], item[2], containerColors[((index - 1) % #containerColors) + 1], Enum.Material.Metal)
+local lobby = Workspace:FindFirstChild("LemonFrenzyLobby") or Instance.new("Folder")
+lobby.Name = "LemonFrenzyLobby"
+lobby.Parent = Workspace
+if #lobby:GetChildren() == 0 then
+	makePart(lobby,"LobbyPlatform",Vector3.new(150,3,100),Vector3.new(0,0,260),Color3.fromRGB(34,42,52),Enum.Material.Metal)
+	makePart(lobby,"QueuePad",Vector3.new(24,1,18),Vector3.new(0,2,240),Color3.fromRGB(255,205,55),Enum.Material.Neon)
+	makePart(lobby,"BackWall",Vector3.new(150,24,3),Vector3.new(0,12,310),Color3.fromRGB(22,28,36),Enum.Material.Metal)
 end
 
-for index = 1, 12 do
-	local x = ((index - 1) % 4) * 48 - 72
-	local z = math.floor((index - 1) / 4) * 42 - 42
-	makePart("CoverBarrier" .. index, Vector3.new(12, 5, 3), Vector3.new(x, 2.5, z), Color3.fromRGB(235, 225, 195), Enum.Material.SmoothPlastic)
+local function clearArena()
+	if arena then arena:Destroy() end
+	arena = nil
 end
 
-local spawnLocations = {}
-for teamName, z in pairs({Red = 68, Blue = -68}) do
-	local info = Config.TeamInfo[teamName]
-	local spawn = Instance.new("SpawnLocation")
-	spawn.Name = teamName .. "Spawn"
-	spawn.Size = Vector3.new(18, 1, 18)
-	spawn.Position = Vector3.new(0, 1, z)
-	spawn.Anchored = true
-	spawn.Neutral = false
-	spawn.TeamColor = info.BrickColor
-	spawn.AllowTeamChangeOnTouch = false
-	spawn.Duration = 0
-	spawn.Color = info.Color
-	spawn.Material = Enum.Material.Neon
-	spawn.Parent = map
-	spawnLocations[teamName] = spawn
+local function buildArena(mapName)
+	clearArena()
+	local data = Maps[mapName] or Maps.ContainerYard
+	arena = Instance.new("Folder")
+	arena.Name = "LemonFrenzyArena"
+	arena.Parent = Workspace
+	makePart(arena,"ArenaFloor",data.Size,Vector3.new(0,-1,0),data.Floor,Enum.Material.Concrete)
+	makePart(arena,"NorthWall",Vector3.new(data.Size.X,22,4),Vector3.new(0,10,-data.Size.Z/2-2),Color3.fromRGB(42,48,54),Enum.Material.Metal)
+	makePart(arena,"SouthWall",Vector3.new(data.Size.X,22,4),Vector3.new(0,10,data.Size.Z/2+2),Color3.fromRGB(42,48,54),Enum.Material.Metal)
+	makePart(arena,"EastWall",Vector3.new(4,22,data.Size.Z),Vector3.new(data.Size.X/2+2,10,0),Color3.fromRGB(42,48,54),Enum.Material.Metal)
+	makePart(arena,"WestWall",Vector3.new(4,22,data.Size.Z),Vector3.new(-data.Size.X/2-2,10,0),Color3.fromRGB(42,48,54),Enum.Material.Metal)
+	for index, item in ipairs(data.Cover) do
+		makePart(arena,"Cover"..index,item[1],item[2],item[3],Enum.Material.Metal)
+	end
+	for teamName, z in pairs({Red= data.Size.Z/2-16, Blue= -data.Size.Z/2+16}) do
+		local info = Config.TeamInfo[teamName]
+		local spawn = Instance.new("SpawnLocation")
+		spawn.Name, spawn.Size, spawn.Position = teamName.."Spawn", Vector3.new(18,1,18), Vector3.new(0,1,z)
+		spawn.Anchored, spawn.Neutral, spawn.TeamColor = true, false, info.BrickColor
+		spawn.AllowTeamChangeOnTouch, spawn.Duration, spawn.Color = false, 0, info.Color
+		spawn.Material, spawn.Parent = Enum.Material.Neon, arena
+	end
 end
 
-local teamScores = {Red = 0, Blue = 0}
-local lastShotAt = {}
-local roundActive = false
-local roundNumber = 0
-
-local function broadcastState(phase, timeLeft, winner)
-	stateRemote:FireAllClients({
-		phase = phase,
-		timeLeft = timeLeft,
-		redScore = teamScores.Red,
-		blueScore = teamScores.Blue,
-		scoreLimit = Config.ScoreLimit,
-		round = roundNumber,
-		winner = winner,
-	})
+local function moveToLobby(player)
+	player.Team = nil
+	player.Neutral = true
+	if player.Character then
+		player.Character:PivotTo(CFrame.new(Config.LobbyPosition + Vector3.new(math.random(-12,12),0,math.random(-8,8))))
+	end
 end
 
-local function assignTeam(player)
-	local redCount, blueCount = 0, 0
-	for _, other in ipairs(Players:GetPlayers()) do
-		if other ~= player and other.Team then
-			if other.Team.Name == "Red" then redCount += 1 end
-			if other.Team.Name == "Blue" then blueCount += 1 end
+local function assignTeams(playersInMatch)
+	table.sort(playersInMatch,function(a,b) return a.UserId < b.UserId end)
+	for index, player in ipairs(playersInMatch) do
+		local teamName = index % 2 == 1 and "Red" or "Blue"
+		player.Team = teamObjects[teamName]
+		player.Neutral = false
+	end
+end
+
+local function effect(startPosition, endPosition, color)
+	local distance = (endPosition-startPosition).Magnitude
+	if distance < 0.1 then return end
+	local trail = Instance.new("Part")
+	trail.Name, trail.Anchored, trail.CanCollide, trail.CanQuery = "PaintTrail", true, false, false
+	trail.Material, trail.Color, trail.Size = Enum.Material.Neon, color, Vector3.new(0.13,0.13,distance)
+	trail.CFrame, trail.Parent = CFrame.lookAt((startPosition+endPosition)/2,endPosition), Workspace
+	Debris:AddItem(trail,0.07)
+	local splat = Instance.new("Part")
+	splat.Name, splat.Shape, splat.Size = "PaintSplat", Enum.PartType.Ball, Vector3.new(0.75,0.75,0.75)
+	splat.Anchored, splat.CanCollide, splat.CanQuery = true, false, false
+	splat.Material, splat.Color, splat.Position, splat.Parent = Enum.Material.Neon, color, endPosition, Workspace
+	Debris:AddItem(splat,1.8)
+end
+
+local function loadCharacter(player)
+	player:LoadCharacter()
+end
+
+local function startMatch()
+	if roundStarting or roundActive then return end
+	local participants = {}
+	for player, yes in pairs(queued) do
+		if yes and player.Parent == Players then table.insert(participants,player) end
+	end
+	if #participants < Config.MinimumPlayers then return end
+	roundStarting = true
+	for remaining=8,0,-1 do
+		broadcast("Match starting",remaining)
+		task.wait(1)
+		local count=0
+		for player,yes in pairs(queued) do if yes and player.Parent==Players then count+=1 end end
+		if count < Config.MinimumPlayers then
+			roundStarting=false
+			broadcast("Waiting for players",0)
+			return
 		end
 	end
-	local teamName = redCount <= blueCount and "Red" or "Blue"
-	player.Team = teamsByName[teamName]
-	player.Neutral = false
+	participants={}
+	for player,yes in pairs(queued) do if yes and player.Parent==Players then table.insert(participants,player) end end
+	if #participants < Config.MinimumPlayers then roundStarting=false return end
+	local voteCounts={}
+	for mapName in pairs(Maps) do voteCounts[mapName]=0 end
+	for _,mapName in pairs(votes) do if voteCounts[mapName] then voteCounts[mapName]+=1 end end
+	local choices={}
+	for mapName,count in pairs(voteCounts) do table.insert(choices,{name=mapName,count=count}) end
+	table.sort(choices,function(a,b) if a.count==b.count then return a.name<b.name end return a.count>b.count end)
+	currentMap=choices[1] and choices[1].name or "ContainerYard"
+	votes={}
+	roundNumber+=1
+	scores={Red=0,Blue=0}
+	assignTeams(participants)
+	buildArena(currentMap)
+	roundActive=true
+	for _,player in ipairs(participants) do
+		ammo[player]={}
+		local w=Weapons[profiles[player].Weapon] or Weapons.Classic
+		ammo[player]={clip=w.Magazine,reserve=w.Reserve}
+		loadCharacter(player)
+	end
+	for remaining=Config.RoundLength,0,-1 do
+		broadcast("In Progress",remaining)
+		if scores.Red>=Config.ScoreLimit or scores.Blue>=Config.ScoreLimit then break end
+		task.wait(1)
+	end
+	roundActive=false
+	local winner=scores.Red>scores.Blue and "Red" or (scores.Blue>scores.Red and "Blue" or "Draw")
+	if winner~="Draw" then
+		for _,player in ipairs(participants) do
+			if player.Team and player.Team.Name==winner then
+				updateStat(player,"Wins",1)
+				updateStat(player,"Coins",50)
+			end
+		end
+	end
+	broadcast(winner=="Draw" and "Round Draw" or (winner.." Wins!"),0,winner)
+	task.wait(5)
+	clearArena()
+	for _,player in ipairs(Players:GetPlayers()) do
+		queued[player]=false
+		player.Team=nil
+		player.Neutral=true
+		ammo[player]=nil
+		loadCharacter(player)
+		moveToLobby(player)
+		saveProfile(player)
+	end
+	roundStarting=false
+	broadcast("Lobby",0)
 end
 
 local function setupPlayer(player)
-	assignTeam(player)
-	local stats = Instance.new("Folder")
-	stats.Name = "leaderstats"
-	stats.Parent = player
-
-	local kos = Instance.new("IntValue")
-	kos.Name = "Tags"
-	kos.Value = 0
-	kos.Parent = stats
-
-	local wins = Instance.new("IntValue")
-	wins.Name = "Wins"
-	wins.Value = 0
-	wins.Parent = stats
-
+	local ok,data=pcall(function() return Store:GetAsync("u_"..player.UserId) end)
+	if not ok then warn("LemonFrenzy load failed for",player.UserId,data) end
+	profiles[player]=sanitizeProfile(ok and data or nil)
+	setStats(player)
+	queued[player]=false
 	player.CharacterAdded:Connect(function(character)
-		local humanoid = character:WaitForChild("Humanoid", 10)
+		local humanoid=character:WaitForChild("Humanoid",8)
 		if humanoid then
-			humanoid.MaxHealth = 100
-			humanoid.Health = 100
+			humanoid.MaxHealth,humanoid.Health=100,100
 			humanoid.Died:Connect(function()
-				local attackerId = humanoid:GetAttribute("LastTaggedBy")
-				if attackerId then
-					local attacker = Players:GetPlayerByUserId(attackerId)
-					if attacker and attacker ~= player and attacker.Team then
-						local attackerStats = attacker:FindFirstChild("leaderstats")
-						local tagCount = attackerStats and attackerStats:FindFirstChild("Tags")
-						if tagCount then tagCount.Value += 1 end
-						local teamName = attacker.Team.Name
-						if roundActive and teamScores[teamName] then
-							teamScores[teamName] += 1
-							broadcastState("In Progress", 0)
-						end
-					end
+				local attackerId=humanoid:GetAttribute("LastTaggedBy")
+				local attacker=attackerId and Players:GetPlayerByUserId(attackerId)
+				if attacker and attacker~=player and attacker.Team and player.Team and attacker.Team~=player.Team then
+					updateStat(attacker,"Tags",1)
+					if roundActive then scores[attacker.Team.Name]+=1 end
 				end
 			end)
 		end
 	end)
+	task.defer(function() sendProfile(player) end)
+	task.defer(function() moveToLobby(player) end)
 end
 
 Players.PlayerAdded:Connect(setupPlayer)
-for _, player in ipairs(Players:GetPlayers()) do setupPlayer(player) end
+for _,player in ipairs(Players:GetPlayers()) do task.spawn(setupPlayer,player) end
 Players.PlayerRemoving:Connect(function(player)
-	lastShotAt[player] = nil
+	saveProfile(player)
+	profiles[player],queued[player],ammo[player],lastShot[player],reloading[player],votes[player]=nil,nil,nil,nil,nil,nil
 end)
 
-local function makePaintEffect(startPosition, endPosition, color)
-	local distance = (endPosition - startPosition).Magnitude
-	if distance < 1 then return end
-	local tracer = Instance.new("Part")
-	tracer.Name = "PaintTrail"
-	tracer.Anchored = true
-	tracer.CanCollide = false
-	tracer.CanQuery = false
-	tracer.Material = Enum.Material.Neon
-	tracer.Color = color
-	tracer.Size = Vector3.new(0.16, 0.16, distance)
-	tracer.CFrame = CFrame.lookAt((startPosition + endPosition) / 2, endPosition)
-	tracer.Parent = Workspace
-	Debris:AddItem(tracer, 0.08)
+Queue.OnServerEvent:Connect(function(player,join)
+	if roundActive or roundStarting then return end
+	queued[player]=join==true
+	broadcast("Lobby",0)
+	if join==true then task.spawn(startMatch) end
+end)
 
-	local splat = Instance.new("Part")
-	splat.Name = "PaintSplat"
-	splat.Shape = Enum.PartType.Ball
-	splat.Size = Vector3.new(0.8, 0.8, 0.8)
-	splat.Anchored = true
-	splat.CanCollide = false
-	splat.CanQuery = false
-	splat.Material = Enum.Material.Neon
-	splat.Color = color
-	splat.Position = endPosition
-	splat.Parent = Workspace
-	Debris:AddItem(splat, 2)
-end
+VoteMap.OnServerEvent:Connect(function(player,mapName)
+	if not queued[player] or roundActive or roundStarting then return end
+	if type(mapName)=="string" and Maps[mapName] then votes[player]=mapName; broadcast("Map voting",0) end
+end)
 
-fireRemote.OnServerEvent:Connect(function(player, clientOrigin, direction)
-	if typeof(clientOrigin) ~= "Vector3" or typeof(direction) ~= "Vector3" then return end
-	if direction.Magnitude < 0.9 or direction.Magnitude > 1.1 then return end
-	if not roundActive or not player.Team then return end
+Equip.OnServerEvent:Connect(function(player,weaponName)
+	local p=profiles[player]
+	if not p or type(weaponName)~="string" or not Weapons[weaponName] or not p.Owned[weaponName] then return end
+	p.Weapon=weaponName
+	local w=Weapons[weaponName]
+	ammo[player]={clip=w.Magazine,reserve=w.Reserve}
+	sendProfile(player)
+end)
 
-	local now = os.clock()
-	if lastShotAt[player] and now - lastShotAt[player] < Config.FireCooldown then return end
-	lastShotAt[player] = now
+Customize.OnServerEvent:Connect(function(player,itemName)
+	local p=profiles[player]
+	if not p or type(itemName)~="string" or not Config.Unlocks[itemName] then return end
+	local item=Config.Unlocks[itemName]
+	if not p.Owned[itemName] then
+		if p.Coins<item.Cost then return end
+		updateStat(player,"Coins",-item.Cost)
+		p.Owned[itemName]=true
+	end
+	if item.Type=="Cosmetic" then p.Cosmetic=itemName end
+	if item.Type=="Weapon" then p.Weapon=itemName end
+	sendProfile(player)
+	saveProfile(player)
+end)
 
-	local character = player.Character
-	if not character then return end
-	local humanoid = character:FindFirstChildOfClass("Humanoid")
-	local head = character:FindFirstChild("Head")
-	if not humanoid or humanoid.Health <= 0 or not head then return end
-	if (clientOrigin - head.Position).Magnitude > 12 then return end
+Reload.OnServerEvent:Connect(function(player)
+	if not roundActive or reloading[player] then return end
+	local p=profiles[player]
+	local weapon=p and Weapons[p.Weapon]
+	local state=ammo[player]
+	if not weapon or not state or state.clip>=weapon.Magazine or state.reserve<=0 then return end
+	reloading[player]=true
+	Reload:FireClient(player,"Started",weapon.ReloadTime)
+	task.delay(weapon.ReloadTime,function()
+		if player.Parent==Players and ammo[player] and profiles[player] then
+			local needed=weapon.Magazine-ammo[player].clip
+			local loaded=math.min(needed,ammo[player].reserve)
+			ammo[player].clip+=loaded
+			ammo[player].reserve-=loaded
+			Reload:FireClient(player,"Finished",ammo[player].clip,ammo[player].reserve)
+		end
+		reloading[player]=nil
+	end)
+end)
 
-	local origin = head.Position
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = {character}
-	params.IgnoreWater = true
-
-	local result = Workspace:Raycast(origin, direction.Unit * Config.PaintballRange, params)
-	local endPosition = origin + direction.Unit * Config.PaintballRange
+Fire.OnServerEvent:Connect(function(player,origin,direction)
+	if not roundActive or not player.Team or typeof(origin)~="Vector3" or typeof(direction)~="Vector3" then return end
+	if direction.Magnitude<0.9 or direction.Magnitude>1.1 or reloading[player] then return end
+	local p=profiles[player]
+	local weapon=p and Weapons[p.Weapon]
+	local state=ammo[player]
+	if not weapon or not state or state.clip<=0 then return end
+	local now=os.clock()
+	if lastShot[player] and now-lastShot[player]<weapon.FireDelay*0.88 then return end
+	lastShot[player]=now
+	local character=player.Character
+	local head=character and character:FindFirstChild("Head")
+	local humanoid=character and character:FindFirstChildOfClass("Humanoid")
+	if not head or not humanoid or humanoid.Health<=0 or (origin-head.Position).Magnitude>12 then return end
+	state.clip-=1
+	Reload:FireClient(player,"Ammo",state.clip,state.reserve)
+	local spread=Vector3.new((math.random()-0.5)*weapon.Spread,(math.random()-0.5)*weapon.Spread,0)
+	local shotDirection=(direction.Unit+spread).Unit
+	local params=RaycastParams.new()
+	params.FilterType=Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances={character}
+	params.IgnoreWater=true
+	local result=Workspace:Raycast(head.Position,shotDirection*weapon.Range,params)
+	local finish=head.Position+shotDirection*weapon.Range
 	if result then
-		endPosition = result.Position
-		local targetModel = result.Instance:FindFirstAncestorOfClass("Model")
-		local targetHumanoid = targetModel and targetModel:FindFirstChildOfClass("Humanoid")
-		local targetPlayer = targetModel and Players:GetPlayerFromCharacter(targetModel)
-		if targetHumanoid and targetPlayer and targetPlayer ~= player and targetPlayer.Team ~= player.Team then
-			targetHumanoid:SetAttribute("LastTaggedBy", player.UserId)
-			targetHumanoid:TakeDamage(Config.PaintballDamage)
+		finish=result.Position
+		local model=result.Instance:FindFirstAncestorOfClass("Model")
+		local targetHumanoid=model and model:FindFirstChildOfClass("Humanoid")
+		local targetPlayer=model and Players:GetPlayerFromCharacter(model)
+		if targetHumanoid and targetPlayer and targetPlayer~=player and targetPlayer.Team~=player.Team then
+			targetHumanoid:SetAttribute("LastTaggedBy",player.UserId)
+			targetHumanoid:TakeDamage(weapon.Damage)
 		end
 	end
-
-	makePaintEffect(origin, endPosition, Config.TeamInfo[player.Team.Name].Color)
+	local color=Config.TeamInfo[player.Team.Name].Color
+	if p.Cosmetic=="Neon" then color=Color3.fromRGB(80,255,190) elseif p.Cosmetic=="Stripes" then color=Color3.fromRGB(255,130,190) end
+	effect(head.Position,finish,color)
 end)
 
 task.spawn(function()
 	while true do
-		roundActive = false
-		for remaining = Config.IntermissionLength, 0, -1 do
-			broadcastState("Intermission", remaining)
-			task.wait(1)
+		if not roundActive and not roundStarting then
+			local count=0
+			for player,yes in pairs(queued) do if yes and player.Parent==Players then count+=1 end end
+			broadcast(count>=Config.MinimumPlayers and "Queue ready" or "Waiting for players",0)
 		end
-
-		roundNumber += 1
-		teamScores.Red = 0
-		teamScores.Blue = 0
-		roundActive = true
-
-		for _, player in ipairs(Players:GetPlayers()) do
-			player:LoadCharacter()
-		end
-
-		local winner = nil
-		for remaining = Config.RoundLength, 0, -1 do
-			broadcastState("In Progress", remaining)
-			if teamScores.Red >= Config.ScoreLimit then winner = "Red" break end
-			if teamScores.Blue >= Config.ScoreLimit then winner = "Blue" break end
-			task.wait(1)
-		end
-
-		roundActive = false
-		if not winner then
-			if teamScores.Red > teamScores.Blue then winner = "Red"
-			elseif teamScores.Blue > teamScores.Red then winner = "Blue"
-			else winner = "Draw" end
-		end
-		if winner ~= "Draw" then
-			for _, player in ipairs(Players:GetPlayers()) do
-				if player.Team and player.Team.Name == winner then
-					local stats = player:FindFirstChild("leaderstats")
-					local wins = stats and stats:FindFirstChild("Wins")
-					if wins then wins.Value += 1 end
-				end
-			end
-		end
-		broadcastState(winner == "Draw" and "Round Draw" or (winner .. " Wins!"), 0, winner)
-		task.wait(6)
+		task.wait(2)
 	end
+end)
+
+game:BindToClose(function()
+	for _,player in ipairs(Players:GetPlayers()) do saveProfile(player) end
+	task.wait(2)
 end)
