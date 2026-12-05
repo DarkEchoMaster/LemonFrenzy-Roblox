@@ -254,6 +254,7 @@ local function startMatch()
 	clearArena()
 	for _,player in ipairs(Players:GetPlayers()) do
 		queued[player]=false
+		Queue:FireClient(player,false)
 		player.Team=nil
 		player.Neutral=true
 		ammo[player]=nil
@@ -400,6 +401,13 @@ task.spawn(function()
 			broadcast(count>=Config.MinimumPlayers and "Queue ready" or "Waiting for players",0)
 		end
 		task.wait(2)
+	end
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(90)
+		for _,player in ipairs(Players:GetPlayers()) do saveProfile(player) end
 	end
 end)
 
