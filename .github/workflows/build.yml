@@ -1,0 +1,34 @@
+name: Build Roblox Place
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install Aftman
+        uses: ok-nick/setup-aftman@v0.4.2
+
+      - name: Install project tools
+        run: aftman install
+
+      - name: Build Roblox place
+        run: rojo build default.project.json -o build/LemonFrenzy.rbxlx
+
+      - name: Upload place artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LemonFrenzy-place
+          path: build/LemonFrenzy.rbxlx
+          if-no-files-found: error
