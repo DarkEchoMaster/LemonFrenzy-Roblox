@@ -181,6 +181,10 @@ queueButton.Activated:Connect(function()
 	Queue:FireServer(queued)
 	queueButton.Text=queued and "LEAVE MATCH QUEUE" or "JOIN MATCH QUEUE"
 end)
+Queue.OnClientEvent:Connect(function(value)
+	queued=value==true
+	queueButton.Text=queued and "LEAVE MATCH QUEUE" or "JOIN MATCH QUEUE"
+end)
 lockerButton.Activated:Connect(function() locker.Visible=true end)
 closeLocker.Activated:Connect(function() locker.Visible=false end)
 mobileFire.Activated:Connect(fire)
@@ -273,7 +277,7 @@ RunService.RenderStepped:Connect(function(dt)
 	local move=UserInputService:GetMouseDelta()
 	sway=sway+(math.clamp(-move.X*0.0015,-0.035,0.035)-sway)*math.min(dt*12,1)
 	recoil=recoil*math.max(0,1-dt*8)
-	local base=CFrame.new(0.72,-0.72,-1.25)*CFrame.Angles(-0.08+recoil,sway,0)
+	local base=CFrame.new(0.72,-0.72-(isReloading and 0.18 or 0),-1.25)*CFrame.Angles(-0.08+recoil+(isReloading and 0.62 or 0),sway,isReloading and 0.12 or 0)
 	local function place(part,offset) if part then part.CFrame=camera.CFrame*base*offset end end
 	place(marker.body,CFrame.new(0,0,0))
 	place(marker.grip,CFrame.new(0,-0.32,0.2)*CFrame.Angles(-0.18,0,0))
